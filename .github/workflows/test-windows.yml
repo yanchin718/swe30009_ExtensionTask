@@ -1,0 +1,112 @@
+name: Selenium Tests - Windows
+
+on:
+  workflow_dispatch:  # Allows triggered manually
+
+jobs:
+  selenium-test:
+    runs-on: windows-latest  # Runs the automated tests on a Windows virtual machine.
+    timeout-minutes: 30      # Stops the workflow if it exceeds 30 minutes.
+
+    steps:
+
+    # Step 1: Download the repository source code to the Windows runner.
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    # Step 2: Install Python 3.13 and enable pip caching.
+    # The cache uses requirements.txt to detect changes in Python dependencies.
+    - name: Set up Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: '3.13'
+        cache: 'pip'
+        cache-dependency-path: requirements.txt
+
+    # Step 3: Install the Python libraries required by the Selenium test scripts.
+    - name: Install dependencies
+      run: |
+        python -m pip install -r requirements.txt
+
+    # Step 4: Install PHP 8.3 to run the PHP web application.
+    - name: Set up PHP
+      uses: shivammathur/setup-php@v2
+      with:
+        php-version: '8.3'
+
+    # Step 5: Install Google Chrome and obtain its executable path.
+    # The output is used later to configure Selenium.
+    - name: Install Chrome
+      id: chrome
+      uses: browser-actions/setup-chrome@v1
+
+    # Step 6: Start PHP's built-in web server on localhost port 8000.
+    # The application is served from the current repository directory.
+    # Check whether the server is ready before proceeding with the tests.
+    - name: Start PHP web server
+      shell: pwsh
+      run: |
+        $env:APP_URL = "http://127.0.0.1:8000/menu.php"
+
+        Start-Process -FilePath php `
+          -ArgumentList "-S", "127.0.0.1:8000", "-t", "." `
+          -PassThru
+
+        # Wait until the PHP server responds successfully.
+        $ready = $false
+
+        for ($i = 0; $i -lt 15; $i++) {
+          try {
+            Invoke-WebRequest "http://127.0.0.1:8000/menu.php" `
+              -UseBasicParsing | Out-Null
+            $ready = $true
+            break
+          }
+          catch {
+            Start-Sleep -Seconds 2
+          }
+        }
+
+        # Stop the workflow if the PHP server cannot start.
+        if (-not $ready) {
+          throw "PHP web server failed to start"
+        }
+
+    # Step 7: Remove the existing ChromeDriver from the runner.
+    # This allows Selenium Manager to locate and manage a compatible driver.
+    - name: Remove old ChromeDriver
+      shell: pwsh
+      run: |
+        Remove-Item "C:\SeleniumWebDrivers\ChromeDriver\chromedriver.exe" `
+          -Force -ErrorAction SilentlyContinue
+
+    # Step 8: Run Selenium automated tests using pytest.
+    # APP_URL specifies the local web application address.
+    # CHROME_PATH specifies the installed Chrome executable.
+    # Generate a self-contained HTML report containing the test results.
+    - name: Run Selenium Tests and Generate HTML Report
+      env:
+        APP_URL: http://127.0.0.1:8000/menu.php
+        CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+      run: |
+        pytest automated_test.py -v --html=test-report.html --self-contained-html
+
+    # Step 9: Upload the HTML test report as a GitHub Actions artifact.
+    # if: always() ensures the report is uploaded even if the tests fail.
+    - name: Upload HTML Test Report
+      uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: windows-automated-test-report
+        path: test-report.html
+
+    # Step 10: Upload screenshots captured during the automated tests.
+    # Includes result screenshots and files inside the screenshots folder.
+    - name: Upload Test Screenshots
+      uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: windows-test-screenshots
+        path: |
+          *_result.png
+          screenshots/
